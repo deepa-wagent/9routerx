@@ -102,7 +102,7 @@ func hasAnyToolResult(req map[string]any) bool {
 		if hasToolValue(m["function_call"]) {
 			return true
 		}
-		if fmtRole(m["role"]) == "tool" {
+		if role := fmtRole(m["role"]); role == "tool" || role == "function" {
 			return true
 		}
 		for _, block := range blocksOf(m["content"]) {

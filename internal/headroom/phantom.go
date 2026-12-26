@@ -91,10 +91,16 @@ func FormatHeadroomSizeLog(d *HeadroomDiagnostics) string {
 }
 
 // FormatHeadroomPhantomWarning formats the log warning line when phantom savings is detected.
-func FormatHeadroomPhantomWarning(d *HeadroomDiagnostics) string {
+// minShrinkRatio is the acceptance threshold actually applied; when omitted (or
+// the default) the text keeps the standard-intensity wording.
+func FormatHeadroomPhantomWarning(d *HeadroomDiagnostics, minShrinkRatio ...float64) string {
+	text := HeadroomPhantomWarningText
+	if len(minShrinkRatio) > 0 && minShrinkRatio[0] > 0 && minShrinkRatio[0] != DefaultMinShrinkRatio {
+		text = fmt.Sprintf("reported token delta, but messages and outbound JSON shrank <%g%%", minShrinkRatio[0]*100)
+	}
 	sizeLog := FormatHeadroomSizeLog(d)
 	if sizeLog != "" {
-		return fmt.Sprintf("%s | %s", HeadroomPhantomWarningText, sizeLog)
+		return fmt.Sprintf("%s | %s", text, sizeLog)
 	}
-	return HeadroomPhantomWarningText
+	return text
 }

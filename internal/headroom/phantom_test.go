@@ -474,3 +474,18 @@ func TestCompress_ExtremeSkipsToolResults(t *testing.T) {
 		t.Errorf("extreme: committed a body that did not shrink (%d -> %d)", len(textBody), len(resBody2))
 	}
 }
+
+// TestFormatHeadroomPhantomWarning_Intensity keeps the standard wording but
+// names the threshold actually applied at other intensities.
+func TestFormatHeadroomPhantomWarning_Intensity(t *testing.T) {
+	d := &HeadroomDiagnostics{}
+	if got := FormatHeadroomPhantomWarning(d); !strings.HasPrefix(got, HeadroomPhantomWarningText) {
+		t.Errorf("default = %q, want prefix %q", got, HeadroomPhantomWarningText)
+	}
+	if got := FormatHeadroomPhantomWarning(d, 0.2); !strings.Contains(got, "<20%") {
+		t.Errorf("extreme = %q, want it to name the <20%% threshold", got)
+	}
+	if got := FormatHeadroomPhantomWarning(d, DefaultMinShrinkRatio); !strings.HasPrefix(got, HeadroomPhantomWarningText) {
+		t.Errorf("explicit default = %q, want prefix %q", got, HeadroomPhantomWarningText)
+	}
+}

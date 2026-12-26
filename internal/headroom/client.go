@@ -123,8 +123,9 @@ func (c *HeadroomClient) Compress(ctx context.Context, body []byte, model string
 	}
 	stats := &HeadroomStats{TokensSaved: savedTokens}
 
-	if IsHeadroomPhantomSavings(stats, diag, MinShrinkRatioForIntensity(intensity)) {
-		log.Warn("headroom", FormatHeadroomPhantomWarning(diag))
+	ratio := MinShrinkRatioForIntensity(intensity)
+	if IsHeadroomPhantomSavings(stats, diag, ratio) {
+		log.Warn("headroom", FormatHeadroomPhantomWarning(diag, ratio))
 	}
 
 	// Byte-gain guard: a result that is not meaningfully smaller is not worth the
@@ -141,7 +142,6 @@ func (c *HeadroomClient) Compress(ctx context.Context, body []byte, model string
 	if len(newBody) >= len(body) {
 		return body, false, nil
 	}
-	ratio := MinShrinkRatioForIntensity(intensity)
 	bodyShrunk := float64(len(newBody)) < float64(len(body))*(1.0-ratio)
 	// A message delta only counts when it is also meaningful in absolute bytes:
 	// ratio off a small message is noise, and committing on it would trade a
