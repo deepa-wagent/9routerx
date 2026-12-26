@@ -148,6 +148,10 @@ func importTeams(repo *db.Repo, teams []db.Team, count *SectionCount) error {
 				return fmt.Errorf("syncbundle.Import: team %s: %w", team.ID, err)
 			}
 			count.Created++
+			// A bundle can repeat an id: keep the cache in step with the row
+			// just written so the next entry updates it instead of inserting
+			// a duplicate primary key.
+			teamMap[team.ID] = team
 		} else {
 			if err := repo.UpdateTeam(team); err != nil {
 				return fmt.Errorf("syncbundle.Import: team %s: %w", team.ID, err)

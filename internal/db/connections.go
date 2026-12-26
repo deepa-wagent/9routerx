@@ -7,6 +7,7 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -184,11 +185,27 @@ func (r *Repo) GetProviderConnectionsByIDs(ids []string) (map[string]*models.Pro
 	if len(ids) == 0 {
 		return map[string]*models.ProviderConnection{}, nil
 	}
+	out := make(map[string]*models.ProviderConnection, len(ids))
+	sealed := r.sealingEnabled()
+	for _, chunk := range chunkIDs(ids) {
+		got, sealedNow, err := r.getProviderConnectionsByIDsChunk(chunk, sealed)
+		sealed = sealedNow
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(out, got)
+	}
+	return out, nil
+}
+
+// getProviderConnectionsByIDsChunk runs one bounded IN query and reports the
+// sealing state that served it: a schema without the vault columns downgrades
+// to unsealed and stays downgraded for the remaining chunks.
+func (r *Repo) getProviderConnectionsByIDsChunk(ids []string, sealed bool) (map[string]*models.ProviderConnection, bool, error) {
 	args := make([]any, len(ids))
 	for i, id := range ids {
 		args[i] = id
 	}
-	sealed := r.sealingEnabled()
 	columns := providerConnectionColumns
 	if sealed {
 		columns += ", " + sealedColumns
@@ -204,7 +221,7 @@ func (r *Repo) GetProviderConnectionsByIDs(ids []string) (map[string]*models.Pro
 		rows, err = r.db.QueryContext(context.Background(), query, args...)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("list provider connections by ids: %w", err)
+		return nil, sealed, fmt.Errorf("list provider connections by ids: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -216,7 +233,7 @@ func (r *Repo) GetProviderConnectionsByIDs(ids []string) (map[string]*models.Pro
 	for rows.Next() {
 		var conn models.ProviderConnection
 		if err := scanConnection(rows.Scan, &conn, slots); err != nil {
-			return nil, fmt.Errorf("scan provider connection: %w", err)
+			return nil, sealed, fmt.Errorf("scan provider connection: %w", err)
 		}
 		if slots != nil {
 			conn.Data = r.openListedConnection(&conn, slots)
@@ -224,9 +241,9 @@ func (r *Repo) GetProviderConnectionsByIDs(ids []string) (map[string]*models.Pro
 		out[conn.ID] = &conn
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate provider connections: %w", err)
+		return nil, sealed, fmt.Errorf("iterate provider connections: %w", err)
 	}
-	return out, nil
+	return out, sealed, nil
 }
 
 // ReplaceProviderConnectionPayload rewrites an existing connection's name and

@@ -104,6 +104,19 @@ func (r *Repo) GetTeamsByIDs(ids []string) (map[string]Team, error) {
 	if r == nil || r.db == nil || len(ids) == 0 {
 		return map[string]Team{}, nil
 	}
+	out := make(map[string]Team, len(ids))
+	for _, chunk := range chunkIDs(ids) {
+		got, err := r.getTeamsByIDsChunk(chunk)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(out, got)
+	}
+	return out, nil
+}
+
+// getTeamsByIDsChunk runs one bounded IN query. Missing IDs are absent.
+func (r *Repo) getTeamsByIDsChunk(ids []string) (map[string]Team, error) {
 	args := make([]any, len(ids))
 	for i, id := range ids {
 		args[i] = id

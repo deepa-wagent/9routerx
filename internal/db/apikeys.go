@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/yanstd888/9routerx/internal/handlerutil"
@@ -381,6 +382,19 @@ func (r *Repo) APIKeyIDsExist(ids []string) (map[string]bool, error) {
 	if len(ids) == 0 {
 		return map[string]bool{}, nil
 	}
+	out := make(map[string]bool, len(ids))
+	for _, chunk := range chunkIDs(ids) {
+		got, err := r.apiKeyIDsExistChunk(chunk)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(out, got)
+	}
+	return out, nil
+}
+
+// apiKeyIDsExistChunk runs one bounded IN query.
+func (r *Repo) apiKeyIDsExistChunk(ids []string) (map[string]bool, error) {
 	args := make([]any, len(ids))
 	for i, id := range ids {
 		args[i] = id
