@@ -197,7 +197,8 @@ func (h *DashboardHandler) HandleDeleteCache(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		if ms > maxStaleMs {
-			ms = maxStaleMs
+			handlerutil.WriteJSONError(w, http.StatusBadRequest, "staleMs exceeds the maximum of 30 days")
+			return
 		}
 		count := sc.InvalidateOlderThan(ctx, time.Duration(ms)*time.Millisecond)
 		handlerutil.WriteJSON(w, http.StatusOK, map[string]any{"success": true, "count": count})

@@ -44,11 +44,11 @@ func TestCacheHandlersClampStaleMsAndPagination(t *testing.T) {
 	staleReq := httptest.NewRequest(http.MethodDelete, "/api/cache?staleMs=9223372036854775807", nil)
 	staleRec := httptest.NewRecorder()
 	r.ServeHTTP(staleRec, staleReq)
-	if staleRec.Code != http.StatusOK {
-		t.Fatalf("staleMs status = %d, body = %s", staleRec.Code, staleRec.Body.String())
+	if staleRec.Code != http.StatusBadRequest {
+		t.Fatalf("oversized staleMs status = %d, want 400; body = %s", staleRec.Code, staleRec.Body.String())
 	}
 	if got := sc.Len(); got != 2 {
-		t.Errorf("entries after staleMs overflow = %d, want 2 (clamped to %d ms)", got, maxStaleMs)
+		t.Errorf("entries after oversized staleMs = %d, want 2 (nothing deleted)", got)
 	}
 
 	listReq := httptest.NewRequest(http.MethodGet, "/api/cache/entries?page=9223372036854775807&limit=9223372036854775807", nil)

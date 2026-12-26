@@ -129,3 +129,38 @@ func TestStoreStreamCacheRefusesPartialPayload(t *testing.T) {
 		})
 	}
 }
+
+// The passthrough stream lane must hand storeStreamCache whether it actually
+// saw the [DONE] terminator: EOF without one is a truncated answer.
+func TestHandleStreamResponseCachesOnlyAfterTerminator(t *testing.T) {
+	t.Setenv("9ROUTERX_STREAMING_SEMANTIC_CACHE", "1")
+	cases := []struct {
+		name       string
+		body       string
+		wantStored bool
+	}{
+		{"complete", "data: {\"a\":1}\n\ndata: [DONE]\n\n", true},
+		{"no terminator", "data: {\"a\":1}\n\n", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, cleanup := setupHandlerForForward(t)
+			defer cleanup()
+			cache := semanticcache.New(semanticcache.Config{Enabled: true}, semanticcache.NewLRUStore(10, time.Minute))
+			cache.SetStreamingEnabled(true)
+			h.SemanticCache = cache
+			req := &translator.OpenAIRequest{
+				Model:    "m",
+				Messages: []translator.OpenAIMessage{{Role: "user", Content: "hi"}},
+				Stream:   true,
+			}
+			ctx := semanticcache.WithCachedRequest(context.Background(), req)
+			if err := h.handleStreamResponse(ctx, httptest.NewRecorder(), strings.NewReader(tc.body), false, time.Now(), &streamMetrics{}); err != nil {
+				t.Fatalf("handleStreamResponse: %v", err)
+			}
+			if _, _, hit := cache.Lookup(ctx, req); hit != tc.wantStored {
+				t.Fatalf("lookup hit = %v, want %v", hit, tc.wantStored)
+			}
+		})
+	}
+}

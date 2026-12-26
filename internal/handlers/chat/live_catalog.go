@@ -225,15 +225,37 @@ func liveCatalogKey(providerID string, conn *models.ProviderConnection, connData
 		}
 	}
 	if seed == providerID {
-		// conn.ID already identifies this credential bundle, so the rotating
-		// tokens add nothing but churn: every rotation would orphan the previous
-		// entry (still holding the old secrets) until its TTL ran out.
+		// conn.ID identifies the connection, but an operator can replace the
+		// credential in place without changing it. Bind the cache and the
+		// in-flight group to the credential generation too: the refresh token
+		// is stable across access-token rotation, and an API key is itself the
+		// stable generation, so replacing either starts a fresh entry instead of
+		// reusing the retired account's catalog.
 		seed += "|" + conn.ID
+		if generation := liveCatalogCredentialGeneration(conn, connData); generation != "" {
+			seed += "|" + generation
+		}
 	}
 	// Hash the seed. It derives from credentials and is used as a
 	// process-global map key, so the raw material must not be retained.
 	sum := sha256.Sum256([]byte(seed))
 	return hex.EncodeToString(sum[:])
+}
+
+// liveCatalogCredentialGeneration returns the secret that stays constant while
+// one credential is in use and changes when the operator replaces it. It is
+// only ever hashed into the catalog key.
+func liveCatalogCredentialGeneration(conn *models.ProviderConnection, connData *shared.ConnectionData) string {
+	if rt := liveCatalogRefreshToken(conn); rt != "" {
+		return rt
+	}
+	if connData == nil {
+		return ""
+	}
+	if connData.APIKey != "" {
+		return connData.APIKey
+	}
+	return connData.AccessToken
 }
 
 // liveCatalogRefreshToken reads the OAuth refresh token straight from the

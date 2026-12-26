@@ -217,6 +217,18 @@ func TestLiveCatalogKeyIsHashedAndStable(t *testing.T) {
 	if strings.Contains(arnKey1, "arn:aws:profile/x") {
 		t.Errorf("key %q leaks profileArn", arnKey1)
 	}
+
+	// Unpinned connections are bound to the credential generation: rotating the
+	// access token keeps the refresh token, while replacing the credential
+	// changes the key so retired catalog entries are not reused.
+	rotatedData := &shared.ConnectionData{AccessToken: "tok-rotated"}
+	if rotatedKey := liveCatalogKey("kiro", conn, rotatedData); rotatedKey != key {
+		t.Errorf("access-token rotation changed unpinned key: %q vs %q", key, rotatedKey)
+	}
+	replaced := &models.ProviderConnection{ID: "conn-1", Data: `{"accessToken":"new","refreshToken":"new-refresh"}`}
+	if newKey := liveCatalogKey("kiro", replaced, &shared.ConnectionData{AccessToken: "new"}); newKey == key {
+		t.Errorf("replaced credential reused catalog key %q", key)
+	}
 }
 
 // The catalog map is bounded: storing more than the cap drops the entry

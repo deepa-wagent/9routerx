@@ -322,20 +322,20 @@ func RefreshAntigravityQuota(ctx context.Context, client *http.Client, connectio
 			return nil, ctx.Err()
 		}
 		agQuotaMu.RLock()
-		res := agQuotaCache[connectionID]
+		res := cloneAntigravityQuotas(agQuotaCache[connectionID])
 		agQuotaMu.RUnlock()
-		return cloneAntigravityQuotas(res), nil
+		return res, nil
 	}
 
 	// Check 30s throttle
 	agQuotaMu.RLock()
 	lastRef := agLastRefreshAt[connectionID]
-	cached := agQuotaCache[connectionID]
+	cached := cloneAntigravityQuotas(agQuotaCache[connectionID])
 	agQuotaMu.RUnlock()
 
 	if now.Sub(lastRef) < MinAntigravityQuotaRefreshInterval && cached != nil {
 		agInflightMu.Unlock()
-		return cloneAntigravityQuotas(cached), nil
+		return cached, nil
 	}
 
 	barrier := make(chan struct{})
@@ -457,11 +457,14 @@ func RefreshAntigravityQuota(ctx context.Context, client *http.Client, connectio
 		agRosterMu.Unlock()
 	}
 
+	// Clone before releasing the lock: once published, routing and the strike
+	// breaker may mutate the shared map in place.
 	agQuotaMu.Lock()
 	agQuotaCache[connectionID] = quotas
+	snapshot := cloneAntigravityQuotas(quotas)
 	agQuotaMu.Unlock()
 
-	return cloneAntigravityQuotas(quotas), nil
+	return snapshot, nil
 }
 
 // Quota-error marker constants backing agQuotaErrorMarkers.
