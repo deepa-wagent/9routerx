@@ -125,7 +125,12 @@ func (h *OAuthHandler) HandleOAuthKiroSocialAuthorize(w http.ResponseWriter, r *
 	}
 
 	// Generate PKCE challenge
-	codeVerifier := randomString(64)
+	codeVerifier, err := pkceCodeVerifier()
+	if err != nil {
+		log.Error("oauth", "kiro social PKCE verifier generation failed", "error", err)
+		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "failed to generate PKCE verifier")
+		return
+	}
 	codeChallenge := sha256Base64(codeVerifier)
 	state := randomString(32)
 
@@ -245,13 +250,16 @@ func (h *OAuthHandler) HandleOAuthKiroSocialExchange(w http.ResponseWriter, r *h
 	data, err := json.Marshal(dataMap)
 	if err != nil {
 		log.Error("oauth", "marshal Kiro social data failed", "error", err)
-	} else if h.Repo != nil && h.Repo.RawDB() != nil {
-		now := currentTimestamp()
-		if _, err := h.Repo.RawDB().ExecContext(context.Background(),
-			`INSERT INTO providerConnections (id, provider, authType, name, isActive, data, createdAt, updatedAt) VALUES (?, ?, 'oauth', ?, 1, ?, ?, ?)`,
-			connID, "kiro", "Kiro Social", string(data), now, now,
-		); err != nil {
+		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "failed to process connection data")
+		return
+	}
+	if h.Repo != nil && h.Repo.RawDB() != nil {
+		if err := h.Repo.UpsertProviderConnectionFull(connID, "kiro", "oauth", "Kiro Social", nil, string(data)); err != nil {
 			log.Error("oauth", "save Kiro social connection failed", "error", err)
+			// The token is one-shot and the row was not written: answering
+			// success would burn it with nothing stored, so let the client retry.
+			handlerutil.WriteJSONError(w, http.StatusInternalServerError, fmt.Sprintf("failed to save connection: %v", err))
+			return
 		}
 	}
 
@@ -353,6 +361,18 @@ func randomString(n int) string {
 		b[i] = letters[int(b[i])%len(letters)]
 	}
 	return string(b)
+}
+
+// pkceCodeVerifier returns an RFC 7636 code verifier: 43 unreserved characters
+// (base64url of 32 random bytes, no padding), inside the 43–128 range with 256
+// bits of entropy. crypto/rand only, no math/rand fallback: a predictable
+// verifier lets an observer redeem the authorization code.
+func pkceCodeVerifier() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("generate PKCE code verifier: %w", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
 func sha256Base64(input string) string {

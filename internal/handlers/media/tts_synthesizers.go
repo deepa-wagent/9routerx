@@ -2,6 +2,7 @@
 package media
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	json "encoding/json/v2"
@@ -47,6 +48,18 @@ func doDirectOrClient(ctx context.Context, client *http.Client, req *http.Reques
 	if client == nil {
 		client = directHTTPClient
 	}
+	// req.Clone shares the Body reader, and Do consumes and closes it, so a
+	// retry must replay from a buffer instead of the spent reader.
+	var bodyBytes []byte
+	if req.Body != nil {
+		var readErr error
+		bodyBytes, readErr = io.ReadAll(req.Body)
+		if readErr != nil {
+			return nil, readErr
+		}
+		_ = req.Body.Close()
+		req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		if resp != nil {
@@ -59,20 +72,10 @@ func doDirectOrClient(ctx context.Context, client *http.Client, req *http.Reques
 			return nil, refusal
 		}
 		reqClone := req.Clone(ctx)
-		// Clone shares the body reader; give the retry a fresh one when the
-		// request can produce it, or a consumed body would be sent again.
-		if req.GetBody != nil {
-			body, berr := req.GetBody()
-			if berr != nil {
-				return nil, fmt.Errorf("rewind request body for direct retry: %w", berr)
-			}
-			reqClone.Body = body
+		if bodyBytes != nil {
+			reqClone.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 		}
-		resp2, err2 := directHTTPClient.Do(reqClone)
-		if err2 != nil {
-			return nil, fmt.Errorf("request failed via client (%w) and direct retry: %w", err, err2)
-		}
-		return resp2, nil
+		return directHTTPClient.Do(reqClone)
 	}
 	return resp, nil
 }

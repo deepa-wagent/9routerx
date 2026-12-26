@@ -18,6 +18,7 @@ import (
 
 	"github.com/yanstd888/9routerx/internal/db"
 	"github.com/yanstd888/9routerx/internal/handlerutil"
+	"github.com/yanstd888/9routerx/internal/middleware"
 )
 
 const (
@@ -492,9 +493,10 @@ func isDenoTerminalStatus(status string) bool {
 
 // POST /api/proxy-pools/vercel-deploy
 func (h *MediaHandler) HandleVercelDeploy(w http.ResponseWriter, r *http.Request) {
+	middleware.CapBody(w, r)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusBadRequest, "failed to read request body")
+		middleware.WriteBodyReadError(w, r, err)
 		return
 	}
 	var reqBody struct {
@@ -600,9 +602,10 @@ func (h *MediaHandler) HandleVercelDeploy(w http.ResponseWriter, r *http.Request
 
 // POST /api/proxy-pools/deno-deploy
 func (h *MediaHandler) HandleDenoDeploy(w http.ResponseWriter, r *http.Request) {
+	middleware.CapBody(w, r)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusBadRequest, "failed to read request body")
+		middleware.WriteBodyReadError(w, r, err)
 		return
 	}
 	var reqBody struct {
@@ -719,9 +722,10 @@ func deleteDenoApp(ctx context.Context, client *http.Client, token, appID string
 
 // POST /api/proxy-pools/cloudflare-deploy
 func (h *MediaHandler) HandleCloudflareDeploy(w http.ResponseWriter, r *http.Request) {
+	middleware.CapBody(w, r)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusBadRequest, "failed to read request body")
+		middleware.WriteBodyReadError(w, r, err)
 		return
 	}
 	var reqBody struct {
