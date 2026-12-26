@@ -2,7 +2,6 @@
 package oauth
 
 import (
-	"context"
 	json "encoding/json/v2"
 	"fmt"
 	"io"
@@ -260,7 +259,7 @@ func (h *OAuthHandler) HandleAntigravityExchange(w http.ResponseWriter, r *http.
 	if h.Repo != nil && h.Repo.RawDB() != nil {
 		var existingDataStr string
 		var existingProvider string
-		err := h.Repo.RawDB().QueryRowContext(context.Background(),
+		err := h.Repo.RawDB().QueryRowContext(r.Context(),
 			"SELECT data, provider FROM providerConnections WHERE id = ?", connID,
 		).Scan(&existingDataStr, &existingProvider)
 		// The id is derived from the account email, so it is predictable. A row
@@ -292,7 +291,7 @@ func (h *OAuthHandler) HandleAntigravityExchange(w http.ResponseWriter, r *http.
 				}
 			}
 			dataBytes, _ = json.Marshal(dataMap)
-			_, err = h.Repo.RawDB().ExecContext(context.Background(),
+			_, err = h.Repo.RawDB().ExecContext(r.Context(),
 				"UPDATE providerConnections SET name = ?, data = ?, updatedAt = ? WHERE id = ? AND provider = 'antigravity'",
 				connName, string(dataBytes), now, connID,
 			)
@@ -301,7 +300,7 @@ func (h *OAuthHandler) HandleAntigravityExchange(w http.ResponseWriter, r *http.
 			if h.Repo != nil {
 				priority = h.Repo.ResolveDefaultPriority("antigravity")
 			}
-			_, err = h.Repo.RawDB().ExecContext(context.Background(),
+			_, err = h.Repo.RawDB().ExecContext(r.Context(),
 				"INSERT INTO providerConnections (id, provider, authType, name, priority, isActive, data, createdAt, updatedAt) VALUES (?, 'antigravity', 'oauth', ?, ?, 1, ?, ?, ?)",
 				connID, connName, priority, string(dataBytes), now, now,
 			)

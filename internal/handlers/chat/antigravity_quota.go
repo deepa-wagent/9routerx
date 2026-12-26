@@ -9,6 +9,7 @@ import (
 	"github.com/yanstd888/9routerx/internal/log"
 	"github.com/yanstd888/9routerx/internal/translator"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"strings"
@@ -125,6 +126,20 @@ func SetAntigravityQuotaBaseURLForTest(url string) (restore func()) {
 	}
 }
 
+// cloneAntigravityQuotas returns a private copy of a quota map. The cache is
+// process-global and its mutex is only held while the map is read, so handing
+// out the stored map would let a caller mutate it without the lock.
+func cloneAntigravityQuotas(quotas map[string]AntigravityModelQuota) map[string]AntigravityModelQuota {
+	if quotas == nil {
+		return nil
+	}
+	out := make(map[string]AntigravityModelQuota, len(quotas))
+	for model, quota := range quotas {
+		out[model] = quota
+	}
+	return out
+}
+
 // ClearAntigravityQuotaCache resets the in-memory cache (primarily for unit tests).
 func ClearAntigravityQuotaCache() {
 	agQuotaMu.Lock()
@@ -159,10 +174,6 @@ func ClearAntigravityQuotaCacheFor(connectionID string) {
 	agRosterMu.Lock()
 	delete(agRosterCache, connectionID)
 	agRosterMu.Unlock()
-
-	agWeeklyMu.Lock()
-	delete(agWeeklyAt, connectionID)
-	agWeeklyMu.Unlock()
 
 	agInflightMu.Lock()
 	delete(agInflight, connectionID)
@@ -328,7 +339,7 @@ func RefreshAntigravityQuota(ctx context.Context, client *http.Client, connectio
 			return nil, ctx.Err()
 		}
 		agQuotaMu.RLock()
-		res := agQuotaCache[connectionID]
+		res := cloneAntigravityQuotas(agQuotaCache[connectionID])
 		agQuotaMu.RUnlock()
 		return res, nil
 	}
@@ -336,7 +347,7 @@ func RefreshAntigravityQuota(ctx context.Context, client *http.Client, connectio
 	// Check 30s throttle
 	agQuotaMu.RLock()
 	lastRef := agLastRefreshAt[connectionID]
-	cached := agQuotaCache[connectionID]
+	cached := cloneAntigravityQuotas(agQuotaCache[connectionID])
 	agQuotaMu.RUnlock()
 
 	if now.Sub(lastRef) < MinAntigravityQuotaRefreshInterval && cached != nil {
@@ -463,11 +474,14 @@ func RefreshAntigravityQuota(ctx context.Context, client *http.Client, connectio
 		agRosterMu.Unlock()
 	}
 
+	// Clone before releasing the lock: once published, routing and the strike
+	// breaker may mutate the shared map in place.
 	agQuotaMu.Lock()
 	agQuotaCache[connectionID] = quotas
+	snapshot := cloneAntigravityQuotas(quotas)
 	agQuotaMu.Unlock()
 
-	return quotas, nil
+	return snapshot, nil
 }
 
 // Quota-error marker constants backing agQuotaErrorMarkers.
@@ -744,7 +758,9 @@ func FetchAntigravityWeeklyQuota(ctx context.Context, client *http.Client, acces
 	agWeeklyMu.RUnlock()
 	if ok {
 		if now.Sub(cachedAt) < agWeeklyTTL {
-			return cached, nil
+			// Copy on read: the cache is shared across requests and its mutex
+			// is not held after this point.
+			return maps.Clone(cached), nil
 		}
 		// Lazy eviction: token-rotated keys must not accumulate forever
 		// (OAuth tokens refresh hourly, minting a fresh key each time).

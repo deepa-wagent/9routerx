@@ -2,9 +2,11 @@
 package chat
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 
@@ -49,6 +51,52 @@ func redactProxyURL(raw string) string {
 		return u.Host
 	}
 	return u.Scheme + "://" + u.Host
+}
+
+// redactProxyURLError renders err with the raw proxy URL removed: net/url's
+// *url.Error prints the URL it was given verbatim, so logging it directly
+// would put user:pass back into the line redactProxyURL just cleaned.
+func redactProxyURLError(err error, raw string) string {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		inner := ""
+		if urlErr.Err != nil {
+			inner = redactAuthorityFragments(urlErr.Err.Error(), raw)
+		}
+		return fmt.Sprintf("%s %q: %s", urlErr.Op, redactProxyURL(raw), inner)
+	}
+	return strings.ReplaceAll(err.Error(), raw, redactProxyURL(raw))
+}
+
+// redactAuthorityFragments removes user and password values from msg. net/url
+// can quote part of the authority in its parse error (for example
+// `invalid port ":secret" after host`), so replacing only the full raw URL is
+// not enough.
+func redactAuthorityFragments(msg, raw string) string {
+	rest := raw
+	if i := strings.Index(rest, "://"); i >= 0 {
+		rest = rest[i+3:]
+	}
+	end := strings.IndexAny(rest, "@/?")
+	if end < 0 {
+		return msg
+	}
+	userinfo := rest[:end]
+	fragments := strings.FieldsFunc(userinfo, func(r rune) bool { return r == ':' || r == '#' })
+	sort.Slice(fragments, func(i, j int) bool { return len(fragments[i]) > len(fragments[j]) })
+	pairs := make([]string, 0, 2*len(fragments))
+	for _, fragment := range fragments {
+		if fragment != "" {
+			pairs = append(pairs, fragment, "REDACTED")
+		}
+	}
+	if len(pairs) == 0 {
+		return msg
+	}
+	// One pass with the longest fragments first: sequential ReplaceAll calls
+	// could rewrite text produced by an earlier replacement and copy msg once
+	// per fragment.
+	return strings.NewReplacer(pairs...).Replace(msg)
 }
 
 // logProxyOnce records proxy usage once per pool at debug level, e.g.
@@ -138,7 +186,7 @@ func (h *ChatHandler) getClientForConnection(connData *ConnectionData) (*http.Cl
 				return nil, fmt.Errorf("proxy pool %q is assigned but carries no url", connData.ProxyPoolID)
 			}
 			logProxyOnce(connData.ProxyPoolID, proxyURLStr, proxyType)
-			return h.relayClient(proxyURLStr), nil
+			return h.relayClient(proxyURLStr, pool.RelaySecret), nil
 		}
 
 		// Every pool-backed binding gets the failover client — including a
@@ -161,7 +209,9 @@ func (h *ChatHandler) getClientForConnection(connData *ConnectionData) (*http.Cl
 		proxyURL := connData.ConnectionProxyURL
 		if connData.ProviderSpecificData != nil {
 			if u, ok := connData.ProviderSpecificData["vercelRelayUrl"].(string); ok && strings.TrimSpace(u) != "" {
-				return h.relayClient(strings.TrimSpace(u)), nil
+				// A legacy per-connection relay URL carries no deployed secret:
+				// it predates the gate, so the relay accepts it as before.
+				return h.relayClient(strings.TrimSpace(u), ""), nil
 			}
 			if en, ok := connData.ProviderSpecificData["connectionProxyEnabled"].(bool); ok {
 				proxyEnabled = en
@@ -189,7 +239,7 @@ func (h *ChatHandler) getClientForConnection(connData *ConnectionData) (*http.Cl
 			// resolves no usable URL, is exactly that case: an empty or
 			// discarded URL would otherwise go straight out from the real
 			// address while the dashboard shows it proxied (#4333).
-			log.Error("proxy", "strict proxy enabled but none resolved", "pool", connData.ProxyPoolID, "proxyUrl", connData.ConnectionProxyURL)
+			log.Error("proxy", "strict proxy enabled but none resolved", "pool", connData.ProxyPoolID, "proxyUrl", redactProxyURL(connData.ConnectionProxyURL))
 			return nil, fmt.Errorf("%w: the connection enables a proxy but resolves none", internalproxy.ErrStrictProxyRequired)
 		}
 		return h.Client, nil
@@ -198,10 +248,10 @@ func (h *ChatHandler) getClientForConnection(connData *ConnectionData) (*http.Cl
 
 	parsedURL, err := url.Parse(proxyURLStr)
 	if err == nil && (parsedURL.Scheme == "" || parsedURL.Host == "") {
-		err = fmt.Errorf("no scheme or host in %q", proxyURLStr)
+		err = fmt.Errorf("no scheme or host in %q", redactProxyURL(proxyURLStr))
 	}
 	if err != nil {
-		log.Warn("proxy", "invalid proxy pool url", "pool", connData.ProxyPoolID, "url", proxyURLStr, "error", err)
+		log.Warn("proxy", "invalid proxy pool url", "pool", connData.ProxyPoolID, "url", redactProxyURL(proxyURLStr), "error", redactProxyURLError(err, proxyURLStr))
 		// The operator named a proxy and the transport cannot dial it. Under a
 		// strict connection that is a refusal, not a reason to leave directly.
 		if connData.ProxyPoolID != "" {
@@ -210,8 +260,8 @@ func (h *ChatHandler) getClientForConnection(connData *ConnectionData) (*http.Cl
 			return nil, fmt.Errorf("proxy pool %q has an unparseable url", connData.ProxyPoolID)
 		}
 		if strictProxy {
-			log.Error("proxy", "strict proxy enabled but proxy url invalid", "url", proxyURLStr)
-			return nil, fmt.Errorf("%w: unparseable proxy url %q", internalproxy.ErrStrictProxyRequired, proxyURLStr)
+			log.Error("proxy", "strict proxy enabled but proxy url invalid", "url", redactProxyURL(proxyURLStr))
+			return nil, fmt.Errorf("%w: unparseable proxy url %q", internalproxy.ErrStrictProxyRequired, redactProxyURL(proxyURLStr))
 		}
 		return h.Client, nil
 	}
@@ -267,11 +317,13 @@ func (h *ChatHandler) getClientForConnection(connData *ConnectionData) (*http.Cl
 // relayClient is the client a relay pool hands out: the connection's own client
 // with an edge relay wrapped around its transport.
 //
-// Clients are cached per relay URL for the same reason the CONNECT ones are —
-// each pins a transport and its idle sockets — and the cache is the same map,
-// namespaced so a relay and an HTTP proxy on one URL cannot share an entry.
-func (h *ChatHandler) relayClient(relayURL string) *http.Client {
-	cacheKey := relayCachePrefix + relayURL
+// Clients are cached per relay URL and secret for the same reason the CONNECT
+// ones are — each pins a transport and its idle sockets — and the cache is the
+// same map, namespaced so a relay and an HTTP proxy on one URL cannot share an
+// entry. The secret is part of the key so redeploying a pool with a new secret
+// never reuses a client that carries the old one.
+func (h *ChatHandler) relayClient(relayURL, secret string) *http.Client {
+	cacheKey := relayCachePrefix + relayURL + "\x00" + secret
 	proxyClientsMu.RLock()
 	client, ok := proxyClients[cacheKey]
 	proxyClientsMu.RUnlock()
@@ -296,7 +348,7 @@ func (h *ChatHandler) relayClient(relayURL string) *http.Client {
 		}
 	}
 	clone := *base
-	clone.Transport = internalproxy.RelayTransport(relayURL, base.Transport)
+	clone.Transport = internalproxy.RelayTransportWithSecret(relayURL, secret, base.Transport)
 	proxyClients[cacheKey] = &clone
 	return &clone
 }

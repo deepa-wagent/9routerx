@@ -68,7 +68,9 @@ func (h *MediaHandler) handleXquikSearch(w http.ResponseWriter, r *http.Request,
 			Cursor    string `json:"cursor"`
 		} `json:"provider_options"`
 	}
-	_ = json.Unmarshal(body, &reqBody)
+	if err := json.Unmarshal(body, &reqBody); err != nil {
+		return searchError(http.StatusBadRequest, "invalid search request body: "+err.Error())
+	}
 
 	query := sanitizeSearchQuery(reqBody.Query)
 	if query == "" {
@@ -162,12 +164,21 @@ func (h *MediaHandler) tryXquikSearchConn(w http.ResponseWriter, r *http.Request
 	upstreamStart := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
-		directReq, err2 := http.NewRequestWithContext(r.Context(), http.MethodGet, baseURL+"?"+qp.Encode(), nil)
-		if err2 == nil {
-			directReq.Header = req.Header.Clone()
-			if resp2, err3 := directHTTPClient.Do(directReq); err3 == nil {
-				resp = resp2
-				err = nil
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		if r.Context().Err() == nil {
+			if refusal := directReplayError(client, req, err); refusal != nil {
+				err = refusal
+			} else {
+				directReq, err2 := http.NewRequestWithContext(r.Context(), http.MethodGet, baseURL+"?"+qp.Encode(), nil)
+				if err2 == nil {
+					directReq.Header = req.Header.Clone()
+					if resp2, err3 := directHTTPClient.Do(directReq); err3 == nil {
+						resp = resp2
+						err = nil
+					}
+				}
 			}
 		}
 	}

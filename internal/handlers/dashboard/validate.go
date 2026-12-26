@@ -146,6 +146,10 @@ var directProbeClient = &http.Client{
 	CheckRedirect: probeRedirectPolicy,
 }
 
+func proxyForbidsDirectProbe(client *http.Client) bool {
+	return proxy.ForbidsDirectReplay(client) || proxy.ProxiesViaAssignment(client)
+}
+
 func isProxyFailure(err error, resp *http.Response) bool {
 	if resp != nil && resp.StatusCode == http.StatusForbidden {
 		if resp.Header.Get("X-Proxy-Error") != "" || strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/plain") {
@@ -190,7 +194,7 @@ var validateProbeDo = func(ctx context.Context, method, rawURL string, headers m
 		client = c
 	}
 	resp, err := client.Do(req)
-	if isProxyFailure(err, resp) {
+	if isProxyFailure(err, resp) && !proxyForbidsDirectProbe(client) {
 		if resp != nil {
 			_ = resp.Body.Close()
 		}
@@ -537,10 +541,14 @@ func validateProviderKey(ctx context.Context, provider string, cfg providers.Pro
 	case "ollama-local":
 		return validateOllamaLocal(ctx, psd)
 	case "gemini":
+		// The key rides in a header, not ?key=: a query string ends up in
+		// proxy logs, browser history and *url.Error text. Never echo
+		// err.Error() here either, since it can print the request URL.
 		status, _, err := validateProbeDo(ctx, http.MethodGet,
-			"https://generativelanguage.googleapis.com/v1/models?key="+apiKey, nil, nil)
+			"https://generativelanguage.googleapis.com/v1/models",
+			map[string]string{"x-goog-api-key": apiKey}, nil)
 		if err != nil {
-			return validateOutcome{supported: true, message: err.Error()}
+			return validateOutcome{supported: true, message: validateNodeNetworkMessage(err)}
 		}
 		return validateOutcome{valid: status == http.StatusOK, supported: true}
 	case "xiaomi-tokenplan":
