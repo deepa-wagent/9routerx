@@ -84,11 +84,12 @@ func (h *MediaHandler) HandleImageEdits(w http.ResponseWriter, r *http.Request) 
 	reqBody := map[string]any{
 		"prompt": prompt,
 		"image":  primaryImage,
-		"model":  model,
 	}
-	// Optional fields are omitted when empty: strict upstreams reject
-	// size="" / quality="" with "must be one of ..." instead of using
-	// their defaults.
+	// Optional fields only travel when the client sent them: an empty string
+	// would override the upstream default instead of leaving it unset.
+	if model != "" {
+		reqBody["model"] = model
+	}
 	if size != "" {
 		reqBody["size"] = size
 	}

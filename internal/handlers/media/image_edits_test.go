@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	json "encoding/json/v2"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -222,7 +223,9 @@ func TestHandleImageEdits_ValidRequest(t *testing.T) {
 }
 
 func TestHandleImageEdits_WithoutOptionalFields(t *testing.T) {
+	var rawBody []byte
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rawBody, _ = io.ReadAll(r.Body)
 		var reqBody struct {
 			Prompt         string  `json:"prompt"`
 			Image          string  `json:"image"`
@@ -233,7 +236,7 @@ func TestHandleImageEdits_WithoutOptionalFields(t *testing.T) {
 			Background     *string `json:"background"`
 			Quality        *string `json:"quality"`
 		}
-		if err := json.UnmarshalRead(r.Body, &reqBody); err != nil {
+		if err := json.Unmarshal(rawBody, &reqBody); err != nil {
 			t.Errorf("decode request body: %v", err)
 		}
 		for name, v := range map[string]*string{
@@ -303,6 +306,23 @@ func TestHandleImageEdits_WithoutOptionalFields(t *testing.T) {
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Optional fields the client did not send must not travel as empty strings:
+	// an empty value overrides the upstream default instead of leaving it unset.
+	var sent map[string]any
+	if err := json.Unmarshal(rawBody, &sent); err != nil {
+		t.Fatalf("parse upstream body: %v", err)
+	}
+	for _, key := range []string{"size", "response_format", "background", "quality", "n", "mask", "images"} {
+		if _, ok := sent[key]; ok {
+			t.Errorf("optional field %q was sent although the client omitted it: %s", key, rawBody)
+		}
+	}
+	for _, key := range []string{"model", "size", "response_format", "background", "quality"} {
+		if v, ok := sent[key]; ok && v == "" {
+			t.Errorf("optional field %q was sent empty: %s", key, rawBody)
+		}
 	}
 }
 
