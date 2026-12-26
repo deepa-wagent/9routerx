@@ -2,6 +2,9 @@
 package proxy
 
 import (
+	"bytes"
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -46,14 +49,25 @@ func RelayTransport(relayURL string, base http.RoundTripper) http.RoundTripper {
 // legacy behaviour for pools deployed before the gate existed.
 func RelayTransportWithSecret(relayURL, secret string, base http.RoundTripper) http.RoundTripper {
 	relay, err := url.Parse(strings.TrimSpace(relayURL))
-	if err != nil || relay.Host == "" {
-		return base
+	if err != nil || relay.Host == "" || relay.Scheme == "" || relay.User != nil {
+		return &relayErrorTransport{err: fmt.Errorf("relay: invalid url %q", relayURL)}
+	}
+	if secret != "" && relay.Scheme != "https" {
+		return &relayErrorTransport{err: fmt.Errorf("relay: refusing to send secret over %q", relay.Scheme)}
 	}
 	if base == nil {
 		base = http.DefaultTransport
 	}
 	return &relayTransport{base: base, relay: relay, secret: secret}
 }
+
+type relayErrorTransport struct{ err error }
+
+func (t *relayErrorTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, t.err
+}
+
+func (t *relayErrorTransport) forbidsDirectReplay() bool { return true }
 
 type relayTransport struct {
 	base   http.RoundTripper
@@ -98,7 +112,52 @@ func (t *relayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	relayed.URL.RawQuery = t.relay.RawQuery
 	relayed.Host = t.relay.Host
 	relayed.RequestURI = ""
-	return t.base.RoundTrip(relayed)
+	resp, err := t.base.RoundTrip(relayed)
+	if err != nil {
+		return nil, err
+	}
+	if relayErr := relayDenialError(resp); relayErr != nil {
+		return nil, relayErr
+	}
+	return resp, nil
+}
+
+// relayDenialError converts a refusal from the relay itself into a transport
+// error. Returning the relay's 401/403 as a normal response would make callers
+// treat it as an upstream auth failure (and may mark a healthy provider key
+// as invalid). New relays identify themselves with x-relay-error; legacy
+// relays are recognized by their fixed denial text.
+func relayDenialError(resp *http.Response) error {
+	code := resp.Header.Get("x-relay-error")
+	body := []byte(nil)
+	if code == "" && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+		body, _ = io.ReadAll(io.LimitReader(resp.Body, 4096))
+		resp.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(body), resp.Body), resp.Body}
+		text := string(body)
+		switch {
+		case strings.Contains(text, "Unauthorized relay request"):
+			code = "unauthorized"
+		case strings.Contains(text, "Target host is not allowed by this relay"):
+			code = "target-not-allowed"
+		}
+	}
+	if code == "" {
+		return nil
+	}
+	_ = resp.Body.Close()
+	switch code {
+	case "unauthorized":
+		return fmt.Errorf("relay authentication failed")
+	case "target-not-allowed":
+		return fmt.Errorf("relay target host is not allowed")
+	case "bad-target":
+		return fmt.Errorf("relay rejected the target")
+	default:
+		return fmt.Errorf("relay error: %s", code)
+	}
 }
 
 // requestPath is the path plus query a relay should forward to. A URL with no

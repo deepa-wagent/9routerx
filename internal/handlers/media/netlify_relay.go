@@ -64,7 +64,7 @@ const (
 // stream body gives cannot-unmarshal-object-into-Go-struct-field (502).
 // Response shape mirrors the other relays: relay headers stripped, status/body
 // passed through.
-const netlifyRelayCode = `const RELAY_SECRET = "__9R_RELAY_SECRET__";
+const netlifyRelayCode = relayGuardJS + `const RELAY_SECRET = "__9R_RELAY_SECRET__";
 const ALLOWED_HOSTS = __9R_RELAY_ALLOWED_HOSTS__;
 
 function hostOf(target) {
@@ -121,7 +121,14 @@ exports.handler = async (event) => {
     };
   }
 
-  const targetUrl = target.replace(/\/$/, "") + relayPath;
+  const targetUrl = targetUrlOf(target, relayPath);
+  if (!targetUrl) {
+    return {
+      statusCode: 403,
+      headers: { "content-type": "application/json", "x-relay-error": "target-not-allowed" },
+      body: JSON.stringify({ error: "Target host is not allowed by this relay" }),
+    };
+  }
   const forwardHeaders = { ...event.headers };
   for (const k of Object.keys(forwardHeaders)) {
     const lower = k.toLowerCase();
@@ -131,7 +138,7 @@ exports.handler = async (event) => {
   }
 
   try {
-    const upstream = await fetch(targetUrl, {
+    const upstream = await guardedFetch(targetUrl, {
       method: event.httpMethod,
       headers: forwardHeaders,
       body: event.httpMethod !== "GET" && event.httpMethod !== "HEAD" && event.body

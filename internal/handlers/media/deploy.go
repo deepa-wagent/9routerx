@@ -82,7 +82,55 @@ func relayScript(code, secret string, allowedHosts []string) string {
 
 // Relay function source code deployed to Vercel.
 // Forwards requests to target URL specified in x-relay-target header.
-const vercelRelayCode = `
+const relayGuardJS = `
+// Validate the FINAL url, not just the target header: relayPath may contain
+// "@host" or "//host" and change the authority.
+function targetUrlOf(target, relayPath) {
+  try {
+    const url = new URL(target.replace(/\/$/, "") + relayPath);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    if (!isAllowedHost(url.host.toLowerCase())) return null;
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+// Follow redirects only after validating every hop. Non-idempotent requests
+// are never replayed (their body has already been consumed).
+async function guardedFetch(startUrl, init) {
+  let url = startUrl;
+  let current = init;
+  for (let hop = 0; hop < 5; hop++) {
+    const response = await fetch(url, { ...current, redirect: "manual" });
+    if (response.status < 300 || response.status >= 400) return response;
+    const location = response.headers.get("location");
+    if (!location) return response;
+    if (current.method !== "GET" && current.method !== "HEAD") {
+      return new Response(JSON.stringify({ error: "Relay refused redirect for " + current.method }), {
+        status: 502,
+        headers: { "content-type": "application/json", "x-relay-error": "redirect-refused" },
+      });
+    }
+    const next = new URL(location, url);
+    if ((next.protocol !== "https:" && next.protocol !== "http:") || !isAllowedHost(next.host.toLowerCase())) {
+      return new Response(JSON.stringify({ error: "Target host is not allowed by this relay" }), {
+        status: 403,
+        headers: { "content-type": "application/json", "x-relay-error": "target-not-allowed" },
+      });
+    }
+    url = next;
+    current = { ...current, method: "GET", body: undefined };
+    delete current.duplex;
+  }
+  return new Response(JSON.stringify({ error: "Too many relay redirects" }), {
+    status: 502,
+    headers: { "content-type": "application/json", "x-relay-error": "too-many-redirects" },
+  });
+}
+`
+
+const vercelRelayCode = relayGuardJS + `
 export const config = { runtime: "edge" };
 
 const RELAY_SECRET = "__9R_RELAY_SECRET__";
@@ -132,7 +180,13 @@ export default async function handler(req) {
     });
   }
 
-  const targetUrl = target.replace(/\/$/, "") + relayPath;
+  const targetUrl = targetUrlOf(target, relayPath);
+  if (!targetUrl) {
+    return new Response(JSON.stringify({ error: "Target host is not allowed by this relay" }), {
+      status: 403,
+      headers: { "content-type": "application/json", "x-relay-error": "target-not-allowed" },
+    });
+  }
 
   // Lossless forwarding (upstream 6af26a9): copy to a plain object
   // first so no header is dropped, then strip only routing keys.
@@ -144,7 +198,7 @@ export default async function handler(req) {
   delete rawHeaders["host"];
   const headers = rawHeaders;
 
-  const response = await fetch(targetUrl, {
+  const response = await guardedFetch(targetUrl, {
     method: req.method,
     headers,
     body: req.method !== "GET" && req.method !== "HEAD" ? req.body : undefined,
@@ -209,7 +263,13 @@ export default {
       });
     }
 
-    const targetUrl = target.replace(/\/$/, "") + relayPath;
+    const targetUrl = targetUrlOf(target, relayPath);
+  if (!targetUrl) {
+    return new Response(JSON.stringify({ error: "Target host is not allowed by this relay" }), {
+      status: 403,
+      headers: { "content-type": "application/json", "x-relay-error": "target-not-allowed" },
+    });
+  }
     const newRequestInit = {
       method: request.method,
       headers: new Headers(request.headers),
@@ -226,7 +286,7 @@ export default {
     newRequestInit.headers.delete("host");
 
     try {
-      const response = await fetch(targetUrl, newRequestInit);
+      const response = await guardedFetch(targetUrl, newRequestInit);
       return new Response(response.body, {
         status: response.status,
         headers: response.headers,
@@ -290,7 +350,13 @@ Deno.serve(async (request) => {
     });
   }
 
-  const targetUrl = target.replace(/\/$/, "") + relayPath;
+  const targetUrl = targetUrlOf(target, relayPath);
+  if (!targetUrl) {
+    return new Response(JSON.stringify({ error: "Target host is not allowed by this relay" }), {
+      status: 403,
+      headers: { "content-type": "application/json", "x-relay-error": "target-not-allowed" },
+    });
+  }
   const newHeaders = new Headers(request.headers);
   newHeaders.delete("x-relay-target");
   newHeaders.delete("x-relay-path");
@@ -308,7 +374,7 @@ Deno.serve(async (request) => {
   }
 
   try {
-    const response = await fetch(targetUrl, init);
+    const response = await guardedFetch(targetUrl, init);
     return new Response(response.body, {
       status: response.status,
       headers: response.headers,
@@ -523,6 +589,7 @@ func (h *MediaHandler) HandleVercelDeploy(w http.ResponseWriter, r *http.Request
 
 	pool, err := h.Repo.InsertProxyPool(db.ProxyPoolData{
 		Name: projectName, ProxyURL: deployURL, NoProxy: "", Type: "vercel", StrictProxy: false, RelaySecret: secret,
+		AllowedHosts: relayAllowedHosts(reqBody.AllowedHosts),
 	})
 	if err != nil {
 		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
@@ -629,6 +696,7 @@ func (h *MediaHandler) HandleDenoDeploy(w http.ResponseWriter, r *http.Request) 
 
 	pool, err := h.Repo.InsertProxyPool(db.ProxyPoolData{
 		Name: projectName, ProxyURL: deployURL, NoProxy: "", Type: "deno", StrictProxy: false, RelaySecret: secret,
+		AllowedHosts: relayAllowedHosts(reqBody.AllowedHosts),
 	})
 	if err != nil {
 		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
@@ -673,10 +741,25 @@ func (h *MediaHandler) HandleCloudflareDeploy(w http.ResponseWriter, r *http.Req
 		return
 	}
 	projectName := relayProjectName(reqBody.ProjectName)
-	secret, err := newRelaySecret()
-	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "failed to generate relay secret")
-		return
+	// A redeploy of the same project must update its pool, not create a second
+	// one, and must keep the secret the running worker already expects.
+	var existingPool map[string]any
+	if pools, err := h.Repo.ListProxyPools(); err == nil {
+		for _, p := range pools {
+			if name, _ := p["name"].(string); name == projectName {
+				existingPool = p
+				break
+			}
+		}
+	}
+	secret, _ := existingPool["relaySecret"].(string)
+	if secret == "" {
+		var err error
+		secret, err = newRelaySecret()
+		if err != nil {
+			handlerutil.WriteJSONError(w, http.StatusInternalServerError, "failed to generate relay secret")
+			return
+		}
 	}
 	workerScriptURL := fmt.Sprintf("%s/accounts/%s/workers/scripts/%s", cfAPI, accountID, projectName)
 
@@ -754,8 +837,25 @@ func (h *MediaHandler) HandleCloudflareDeploy(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	if existingPool != nil {
+		id, _ := existingPool["id"].(string)
+		if err := h.Repo.UpdateProxyPool(id, map[string]any{
+			"name": projectName, "proxyUrl": deployURL, "type": "cloudflare",
+			"allowedHosts": relayAllowedHosts(reqBody.AllowedHosts), "isActive": true,
+			"relaySecret": secret,
+		}); err != nil {
+			handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		existingPool["proxyUrl"] = deployURL
+		existingPool["allowedHosts"] = relayAllowedHosts(reqBody.AllowedHosts)
+		existingPool["isActive"] = true
+		handlerutil.WriteJSON(w, http.StatusCreated, map[string]any{"proxyPool": existingPool, "deployUrl": deployURL})
+		return
+	}
 	pool, err := h.Repo.InsertProxyPool(db.ProxyPoolData{
 		Name: projectName, ProxyURL: deployURL, NoProxy: "", Type: "cloudflare", StrictProxy: false, RelaySecret: secret,
+		AllowedHosts: relayAllowedHosts(reqBody.AllowedHosts),
 	})
 	if err != nil {
 		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())

@@ -33,6 +33,10 @@ type ProxyPool struct {
 	// requires on every request. Empty for pools deployed before the gate
 	// existed (and for non-relay pools).
 	RelaySecret string `json:"-"`
+	// AllowedHosts is data.allowedHosts: the target-host allowlist baked into
+	// a deployed edge relay. Dashboard probes target an allowed host instead of
+	// a fixed public URL when one is configured.
+	AllowedHosts []string `json:"allowedHosts,omitempty"`
 	// TestStatus is the proxyPools.testStatus column: "failed" marks a pool
 	// whose last probe failed. Rotation never picks a failed pool (a dead
 	// member must be replaced by the healthy ones, not retried forever).
@@ -211,6 +215,13 @@ func (r *Repo) GetProxyPool(poolID string) (*ProxyPool, error) {
 	}
 	pool.NoProxy = handlerutil.GetString(raw, "noProxy")
 	pool.RelaySecret = handlerutil.GetString(raw, "relaySecret")
+	if hosts, ok := raw["allowedHosts"].([]any); ok {
+		for _, h := range hosts {
+			if s, ok := h.(string); ok && s != "" {
+				pool.AllowedHosts = append(pool.AllowedHosts, s)
+			}
+		}
+	}
 	if sp, ok := raw["strictProxy"].(bool); ok {
 		pool.StrictProxy = sp
 	}
@@ -322,7 +333,8 @@ type ProxyPoolData struct {
 	// RelaySecret is the shared secret baked into a deployed edge relay. It is
 	// last and omitempty so pools written before it existed stay byte
 	// identical (the Next.js dashboard shares this column).
-	RelaySecret string `json:"relaySecret,omitempty"`
+	RelaySecret  string   `json:"relaySecret,omitempty"`
+	AllowedHosts []string `json:"allowedHosts,omitempty"`
 }
 
 // InsertProxyPool inserts a new proxy pool row and returns the pool object in
@@ -517,6 +529,24 @@ func poolPayloadHasUsableURL(proxyURL string, urls []string, health map[string]p
 	return false
 }
 
+// poolEgressChanged reports whether an update changes the endpoint a relay
+// secret would be sent to. Values are compared as JSON so a []any decoded from
+// the request matches the []string a caller passes in code.
+func poolEgressChanged(existing, updates map[string]any) bool {
+	for _, key := range []string{"proxyUrl", "urls", "type"} {
+		next, ok := updates[key]
+		if !ok {
+			continue
+		}
+		a, _ := json.Marshal(existing[key])
+		b, _ := json.Marshal(next)
+		if string(a) != string(b) {
+			return true
+		}
+	}
+	return false
+}
+
 // normalizePoolStrategy canonicalizes a saved strategy value. IsProxyPoolRotation
 // accepts mixed case and spaces, so NextURL must read the value the same way or
 // a pool rotates but never randomizes.
@@ -566,6 +596,19 @@ func (r *Repo) UpdateProxyPool(id string, updates map[string]any) error {
 	_ = json.Unmarshal([]byte(dataStr), &existing)
 	if existing == nil {
 		existing = make(map[string]any)
+	}
+	// A relay secret belongs to the relay URL it was deployed with. Changing
+	// the egress URL (or the relay type) must not carry the old credential to
+	// the new endpoint: clear it unless this same update explicitly supplies a
+	// replacement. The allowlist is baked into the same deployment, so it is
+	// cleared with it.
+	if poolEgressChanged(existing, updates) {
+		if _, ok := updates["relaySecret"]; !ok {
+			delete(existing, "relaySecret")
+		}
+		if _, ok := updates["allowedHosts"]; !ok {
+			delete(existing, "allowedHosts")
+		}
 	}
 	for k, v := range updates {
 		if k == "isActive" {

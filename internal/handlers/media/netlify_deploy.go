@@ -64,6 +64,7 @@ func (h *MediaHandler) HandleNetlifyDeploy(w http.ResponseWriter, r *http.Reques
 
 	pool, err := h.Repo.InsertProxyPool(db.ProxyPoolData{
 		Name: siteName, ProxyURL: deployURL, NoProxy: "", Type: "netlify", StrictProxy: false, RelaySecret: secret,
+		AllowedHosts: relayAllowedHosts(reqBody.AllowedHosts),
 	})
 	if err != nil {
 		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())

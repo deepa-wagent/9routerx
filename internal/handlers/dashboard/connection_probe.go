@@ -119,7 +119,7 @@ var connectionProbeDo = func(ctx context.Context, client *http.Client, method, r
 		client = defaultProbeClient
 	}
 	resp, err := client.Do(req)
-	if isProxyFailure(err, resp) {
+	if isProxyFailure(err, resp) && !proxyForbidsDirectProbe(client) {
 		if resp != nil {
 			_ = resp.Body.Close()
 		}

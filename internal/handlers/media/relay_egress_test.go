@@ -109,14 +109,27 @@ func TestNetlifyRelayRejectsRequestWithoutSecret(t *testing.T) {
 	harness := filepath.Join(dir, "harness.js")
 	const code = `
 const { handler } = require(process.argv[2]);
-let fetched = false;
-global.fetch = async () => { fetched = true; throw new Error("fetch must not run"); };
+const urls = [];
+global.fetch = async (url) => {
+  urls.push(String(url));
+  if (String(url).endsWith("/redirect")) {
+    return new Response("", { status: 302, headers: { location: "http://evil.example/" } });
+  }
+  return new Response("ok", { status: 200 });
+};
 (async () => {
   const missing = await handler({ headers: {}, httpMethod: "GET" });
   const wrong = await handler({ headers: { "x-relay-secret": "nope", "x-relay-target": "http://allowed.example" }, httpMethod: "GET" });
   const disallowed = await handler({ headers: { "x-relay-secret": "s3cret", "x-relay-target": "http://provider.internal" }, httpMethod: "GET" });
-  const out = { missing: missing.statusCode, wrong: wrong.statusCode, disallowed: disallowed.statusCode, fetched };
-  if (out.missing !== 401 || out.wrong !== 401 || out.disallowed !== 403 || out.fetched) {
+  const beforeAuthority = urls.length;
+  const viaAt = await handler({ headers: { "x-relay-secret": "s3cret", "x-relay-target": "http://allowed.example", "x-relay-path": "@evil.example/" }, httpMethod: "GET" });
+  const beforeRedirect = urls.length;
+  const redirect = await handler({ headers: { "x-relay-secret": "s3cret", "x-relay-target": "http://allowed.example", "x-relay-path": "/redirect" }, httpMethod: "GET" });
+  const redirectHits = urls.length - beforeRedirect;
+  const out = { missing: missing.statusCode, wrong: wrong.statusCode, disallowed: disallowed.statusCode, beforeAuthority, viaAt: viaAt.statusCode, redirect: redirect.statusCode, redirectHits };
+  if (out.missing !== 401 || out.wrong !== 401 || out.disallowed !== 403 ||
+      out.beforeAuthority !== 0 || out.viaAt !== 403 ||
+      out.redirect !== 403 || out.redirectHits !== 1) {
     console.error(JSON.stringify(out));
     process.exit(1);
   }

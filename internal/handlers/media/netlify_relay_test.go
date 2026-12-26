@@ -616,9 +616,18 @@ func TestHandleNetlifyDeployCreatesPool(t *testing.T) {
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{"id": "site_1", "ssl_url": "https://relay-x.netlify.app/"})
 	}
-	_, relaySHA := buildRelayFunctionZip("test-relay-secret", nil)
 	_, indexSHA := buildIndexFile()
-	f.routes["POST /api/v1/sites/site_1/deploys"] = func(w http.ResponseWriter, _ []byte) {
+	f.routes["POST /api/v1/sites/site_1/deploys"] = func(w http.ResponseWriter, body []byte) {
+		// The handler generates the relay secret, so the announced digest must
+		// be derived from the deploy request, not from a fixed test secret.
+		var req struct {
+			Functions map[string]string `json:"functions"`
+		}
+		_ = json.Unmarshal(body, &req)
+		relaySHA := req.Functions["relay"]
+		if relaySHA == "" {
+			t.Error("deploy request announced no relay function digest")
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"id":                 "deploy_1",
 			"required":           []string{indexSHA},
