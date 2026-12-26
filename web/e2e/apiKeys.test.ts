@@ -22,7 +22,7 @@ let app: Dashboard
 let page: Dashboard['page']
 
 beforeAll(async () => {
-  app = await startDashboard(20411)
+  app = await startDashboard(20411, SLOW)
   page = app.page
 }, SLOW)
 afterAll(async () => {

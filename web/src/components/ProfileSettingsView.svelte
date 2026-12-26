@@ -641,7 +641,9 @@
         ...(backgroundAnimationKnown ? { backgroundAnimation } : {}),
         sessionTimeout,
         enableObservability,
-        disablePayloadTruncation,
+        // Only an edit the operator made is sent: re-submitting the loaded value
+        // from a stale tab would silently revert another operator's change.
+        ...(disablePayloadTruncationEdited ? { disablePayloadTruncation } : {}),
         proxyHarvestEnabled,
         proxyHarvestTarget,
         proxyHarvestLoopMinutes,
@@ -692,6 +694,7 @@
       if (usagePanelsDirty()) saveUsagePanels()
       if (loginRevision === requireLoginRevision) requireLoginEdited = false
       routingEdited = false
+      disablePayloadTruncationEdited = false
       saveSuccess = true
       showSaveHint = false
       if (saveHintTimer) clearTimeout(saveHintTimer)

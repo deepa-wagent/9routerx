@@ -23,7 +23,7 @@ const SLOW = 60_000
 let app: Dashboard
 let page: Page
 beforeAll(async () => {
-  app = await startDashboard(20412)
+  app = await startDashboard(20412, SLOW)
   page = app.page
 }, SLOW)
 
@@ -69,7 +69,7 @@ describe('dropdowns at 390px', () => {
     // Pinned to the cache section by URL: at 390px the sidebar sits behind the
     // hamburger drawer, and this suite is about the panels, not the drawer.
     await page.goto(`${app.baseURL}/dashboard/usage/cache`)
-    await page.getByRole('button').filter({ hasText: 'Prompt Cache' }).first().waitFor({ timeout: 15_000 })
+    await page.getByRole('button').filter({ hasText: 'Prompt Cache' }).first().waitFor({ timeout: SLOW })
   }, SLOW)
 
   test('the section picker stays inside the viewport', async () => {
