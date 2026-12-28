@@ -98,7 +98,7 @@ func main() {
 					if err != nil {
 						return fmt.Errorf("open database: %w", err)
 					}
-					defer conn.Close()
+					defer func() { _ = conn.Close() }()
 					if err := db.EnsureCoreSchema(conn); err != nil {
 						return fmt.Errorf("ensure schema: %w", err)
 					}
