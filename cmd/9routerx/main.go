@@ -93,6 +93,12 @@ func main() {
 				Name:  "mcp",
 				Usage: "Run the MCP server over stdio (requires ROUTERX_MCP_TOKEN; no HTTP gateway)",
 				Action: func(cCtx *cli.Context) error {
+					if os.Getenv("ROUTERX_MCP_TOKEN") == "" {
+						return fmt.Errorf("mcp: ROUTERX_MCP_TOKEN is not set; server disabled")
+					}
+					if err := config.ValidateEnvFile(".env"); err != nil {
+						return err
+					}
 					cfg := config.LoadConfig()
 					conn, err := db.OpenDatabase(cfg.DatabasePath)
 					if err != nil {
@@ -102,11 +108,7 @@ func main() {
 					if err := db.EnsureCoreSchema(conn); err != nil {
 						return fmt.Errorf("ensure schema: %w", err)
 					}
-					srv := mcpserver.NewMCPServer(db.NewRepo(conn))
-					if !srv.Enabled() {
-						return fmt.Errorf("mcp: ROUTERX_MCP_TOKEN is not set; server disabled")
-					}
-					return srv.ServeStdio(cCtx.Context)
+					return mcpserver.NewMCPServer(db.NewRepo(conn)).ServeStdio(cCtx.Context)
 				},
 			},
 			newConnectCommand(),
