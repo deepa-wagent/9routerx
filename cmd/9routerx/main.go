@@ -23,6 +23,7 @@ import (
 	"github.com/yanstd888/9routerx/internal/db"
 	"github.com/yanstd888/9routerx/internal/handlers/dashboard"
 	"github.com/yanstd888/9routerx/internal/handoff"
+	"github.com/yanstd888/9routerx/internal/mcpserver"
 	"github.com/yanstd888/9routerx/internal/shutdown"
 	"github.com/yanstd888/9routerx/internal/updater"
 )
@@ -88,6 +89,26 @@ func main() {
 			},
 		},
 		Commands: []*cli.Command{
+			{
+				Name:  "mcp",
+				Usage: "Run the MCP server over stdio (requires ROUTERX_MCP_TOKEN; no HTTP gateway)",
+				Action: func(cCtx *cli.Context) error {
+					cfg := config.LoadConfig()
+					conn, err := db.OpenDatabase(cfg.DatabasePath)
+					if err != nil {
+						return fmt.Errorf("open database: %w", err)
+					}
+					defer conn.Close()
+					if err := db.EnsureCoreSchema(conn); err != nil {
+						return fmt.Errorf("ensure schema: %w", err)
+					}
+					srv := mcpserver.NewMCPServer(db.NewRepo(conn))
+					if !srv.Enabled() {
+						return fmt.Errorf("mcp: ROUTERX_MCP_TOKEN is not set; server disabled")
+					}
+					return srv.ServeStdio(cCtx.Context)
+				},
+			},
 			newConnectCommand(),
 			newReset2FACommand(),
 			{
