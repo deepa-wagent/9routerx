@@ -98,6 +98,9 @@ func (s *MCPServer) handleCall(ctx context.Context, method string, params json.R
 		}, nil
 	case "tools/list":
 		return map[string]any{"tools": toolDefinitions()}, nil
+	case "notifications/initialized":
+		// Id-bearing form is a request, not a notification: answer it.
+		return map[string]any{}, nil
 	case "ping":
 		return map[string]any{}, nil
 	case "tools/call":
@@ -129,13 +132,13 @@ func (s *MCPServer) serveRequest(ctx context.Context, data []byte) *jsonrpcRespo
 	if err := json.Unmarshal(data, &req); err != nil {
 		return &jsonrpcResponse{JSONRPC: "2.0", Error: &jsonrpcError{Code: errParse, Message: "invalid JSON"}}
 	}
-	// notifications/initialized is a notification (no id): no response.
-	if req.Method == "notifications/initialized" {
+	// Notifications (no id) get no response, per JSON-RPC/MCP.
+	if len(req.ID) == 0 && strings.HasPrefix(req.Method, "notifications/") {
 		return nil
 	}
 	resp := &jsonrpcResponse{JSONRPC: "2.0", ID: req.ID}
 
-	if req.Method != "initialize" && req.Method != "tools/list" && req.Method != "tools/call" && req.Method != "ping" {
+	if req.Method != "initialize" && req.Method != "tools/list" && req.Method != "tools/call" && req.Method != "ping" && req.Method != "notifications/initialized" {
 		resp.Error = &jsonrpcError{Code: errMethodNotFound, Message: "unknown method: " + req.Method}
 		return resp
 	}
@@ -314,7 +317,8 @@ func toolDefinitions() []toolDef {
 		def("list_combos", "Combo configurations with strategies"),
 		def("usage_summary", "Model latency row count; full usage via dashboard"),
 		def("security_log", "Recent security events (last N, filter by severity)",
-			toolParam{Name: "limit", Type: "number", Description: "Max entries (default 50)"}),
+			toolParam{Name: "limit", Type: "number", Description: "Max entries (default 50)"},
+			toolParam{Name: "severity", Type: "string", Description: "Optional severity filter"}),
 		def("notifications", "Notification feed with unread count"),
 		def("team_usage", "Usage report for one team",
 			toolParam{Name: "team_id", Type: "string", Description: "Team ID", Required: true}),
