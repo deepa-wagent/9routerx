@@ -173,6 +173,16 @@ func TestMCPServerPingAndNotification(t *testing.T) {
 	if rec2.Body.Len() != 0 {
 		t.Fatalf("notification body = %q, want empty", rec2.Body.String())
 	}
+
+	// Any no-id notification gets no response; an id-bearing
+	// notifications/initialized is a request and is answered.
+	if got := s.serveRequest(context.Background(), []byte(`{"jsonrpc":"2.0","method":"notifications/cancelled"}`)); got != nil {
+		t.Fatalf("cancelled notification serveRequest = %+v, want nil", got)
+	}
+	got := s.serveRequest(context.Background(), []byte(`{"jsonrpc":"2.0","id":7,"method":"notifications/initialized"}`))
+	if got == nil || got.Error != nil {
+		t.Fatalf("id-bearing initialized = %+v, want result", got)
+	}
 }
 
 func TestMCPToolSchemaPropertiesObject(t *testing.T) {
