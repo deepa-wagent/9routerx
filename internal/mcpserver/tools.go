@@ -135,7 +135,8 @@ func (s *MCPServer) toolSecurityLog(ctx context.Context, args map[string]any) (a
 	if v, ok := args["limit"].(float64); ok && v > 0 {
 		limit = int(v)
 	}
-	entries, err := s.repo.GetSecurityLogs(ctx, limit, "")
+	severity, _ := args["severity"].(string)
+	entries, err := s.repo.GetSecurityLogs(ctx, limit, severity)
 	if err != nil {
 		return nil, s.toolError(err)
 	}
